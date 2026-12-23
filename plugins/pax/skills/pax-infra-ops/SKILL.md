@@ -16,6 +16,7 @@ description: Supabase/Vercel/pable studio 등록 조회·생성·배포·환경�
 - Vercel 배포 상태: `get_vercel_status` / 배포 실패 로그: `get_deploy_logs`
 - 환경변수 **키 이름** 목록: `list_vercel_env` (보안상 값은 못 봅니다 — 키 이름만. **배포(Vercel) 환경 쪽만 보여줍니다** — 설정값 저장소 목록은 PAX 웹 [코드] 탭의 `.env.local`에서 확인)
 - PR 게이트 상태: `get_pr_gate_status`
+- 예약 실행(Vercel 크론) 상태 — 등록된 일정·한국 시간·코드 파일·`CRON_SECRET` 유무: `get_scheduled_jobs` (만들기는 pax-scheduled-jobs 스킬)
 
 ## 생성·변경 (편집자/소유자 역할 + GitHub 쓰기 권한 필요)
 - 테이블/컬럼 생성 + 접근 규칙(RLS) + 인덱스 + 서버 전용 함수·값 규칙(CHECK)·저장된 내용 넣기/고치기: `apply_supabase_change` — **테이블·컬럼 삭제와 타입 변경, 데이터 지우기는 불가** (아래 '저장 공간 구조 바꾸기')
