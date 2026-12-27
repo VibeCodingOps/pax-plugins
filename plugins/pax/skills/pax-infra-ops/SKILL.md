@@ -1,6 +1,6 @@
 ---
 name: pax-infra-ops
-description: Supabase/Vercel/pable studio 등록 조회·생성·배포·환경변수·스토리지·배포로그·PR게이트와 회사에 등록된 외부 서비스(MCP) 호출은 PAX MCP로 서버 대행. "테이블 추가", "스키마 확인", "RLS 확인", "배포해줘", "환경변수 등록/확인", "배포 왜 실패했어", "PR 게이트 상태", "스토리지 버킷", "service_role 키", "서비스 등록", "SSO 키 신청", "회사 외부 서비스에서 조회해 줘" 등 인프라 작업에 사용.
+description: Supabase/Vercel/pable studio 등록 조회·생성·배포·환경변수·스토리지·배포로그·PR게이트와 회사에 등록된 외부 서비스(MCP) 호출은 PAX MCP로 서버 대행. "테이블 추가", "스키마 확인", "RLS 확인", "배포해줘", "환경변수 등록/확인", "배포 왜 실패했어", "빌드가 너무 오래 걸려", "PR 게이트 상태", "스토리지 버킷", "service_role 키", "서비스 등록", "SSO 키 신청", "회사 외부 서비스에서 조회해 줘" 등 인프라 작업에 사용.
 ---
 # 인프라 작업은 PAX MCP로 (secretless)
 
@@ -328,6 +328,25 @@ const { error } = await supabase.storage.from('documents').uploadToSignedUrl(pat
 2. Vercel 자체 빌드가 실패했으면 `get_deploy_logs`(기본은 에러 요약, 더 필요하면 `includeFull: true`로 전체 빌드 로그).
 3. 더 깊은 로그가 필요하면 사용자에게 `gh run view` / `gh pr checks` 조회를 안내하세요(github-local-auth 스킬 — gh **조회는 허용**, PR 생성·머지는 금지).
 - ⚠️ **빌드/배포 로그를 채팅에 통째로 붙여넣지 마세요** — 마스킹이 모든 비밀을 잡지는 못합니다. 필요한 줄만 인용하세요.
+
+### 게이트 빌드가 너무 오래 걸리거나 메모리가 모자랄 때 — 이 앱만 빌드 서버 바꾸기
+게이트 빌드는 공통 서버(`ubuntu-latest`, 비공개 저장소 기준 2코어·메모리 약 8GB, 20분 제한)에서 돕니다. 앱이 커지면 코드에 문제가 없어도 여기서 끊깁니다. **그 앱만 더 큰 서버로 옮길 수 있습니다** — GitHub 저장소의 Actions 변수 `VIBEAGENT_BUILD_RUNNER` 에 서버(러너) 이름을 넣으면 그 서버를, 없으면 공통 서버를 씁니다.
+
+**먼저 확인** — `get_pr_gate_status` 의 `build.status` 가 `failed` 인데 `build.failLog` 가 없으면 서버가 도중에 꺼졌을 수 있습니다. `gh run view <실행 번호> --log-failed` 끝부분에서 아래를 찾으세요.
+- 메모리: `Killed` · `exit code 143` · `The runner has received a shutdown signal` · `heap out of memory`
+- 시간: `exceeded the maximum execution time` (실패하지 않아도 빌드가 늘 15분 안팎이면 곧 걸립니다)
+- 타입 오류·모듈 없음·테스트 실패 같은 **코드 오류가 보이면 그것부터 고치세요**(서버를 바꿔도 풀리지 않습니다). 새 push 때문에 `cancelled` 된 실행은 실패가 아닙니다.
+- 원인이 메모리·시간이면 코드를 이것저것 바꾸거나 같은 코드를 거듭 push 하지 마세요(매번 비용이 듭니다). Vercel 쪽 빌드 실패(`get_deploy_logs`)는 이 설정과 무관합니다.
+
+**바꾸는 순서**
+1. 사용자에게 알리고 동의를 받으세요: "앱이 커져서 배포 검사 서버의 메모리(또는 시간)가 모자라요. 이 앱만 더 큰 빌드 서버로 옮길 수 있어요. 큰 서버는 요금이 더 들어요. 회사 GitHub 관리자가 만들어 둔 서버 이름을 알려 주세요."
+2. **서버 이름을 추측하거나 예시 이름을 넣지 마세요.** 없는 이름이면 오류 없이 서버를 기다리며 멈춥니다. 만들어 둔 서버가 없으면 회사 운영자에게 요청하게 하세요 — 조직에 큰 러너를 GitHub 기본 Ubuntu 이미지로 만들고, 러너 그룹에 이 저장소를 허용해야 합니다(PAX 도입 준비 가이드 '큰 앱의 빌드 서버').
+3. 이름을 받으면 `gh variable set VIBEAGENT_BUILD_RUNNER --body "<서버 이름>" --repo <owner>/<repo>` (저장소 쓰기 권한 필요). 권한 오류면 저장소 Settings → Secrets and variables → Actions → Variables 에 넣어 달라고 운영자에게 요청하게 하세요. **조직 전체 변수로 넣지 마세요**(모든 앱의 요금이 늘어납니다).
+4. **다음 push 부터** 적용됩니다. 올릴 변경이 없으면 사용자에게 물어본 뒤 빈 커밋(`git commit --allow-empty`)으로 한 번 올리세요.
+5. `gh api repos/<owner>/<repo>/actions/runs/<실행 번호>/jobs --jq '.jobs[]|[.name,.status,(.labels|join(","))]|@tsv'` 로 build 가 그 서버에서 도는지 확인하세요.
+   - build 가 몇 분째 `queued` 면 이름이 틀렸거나 러너 그룹에 이 저장소가 없습니다. 이름을 고치거나 `gh variable delete VIBEAGENT_BUILD_RUNNER --repo <owner>/<repo>` 로 되돌린 뒤 다시 push 하세요.
+   - 여전히 `ubuntu-latest` 면 회사의 조직 워크플로우가 예전 버전입니다. 회사 운영자에게 PAX 설정 → GitHub Organization 워크플로우 카드에서 [동기화]를 요청하게 하세요.
+- 🚫 `.github/workflows` 파일이나 조직 `.github` 저장소를 고쳐서 서버를 바꾸지 마세요 — 게이트가 그 변경을 막고, 조직 파일은 동기화 때 덮어쓰입니다.
 
 ## 환경변수 변경 주의 (set_vercel_env / unset_vercel_env)
 - **기존 키를 덮어쓰기 전 반드시 사용자에게 확인**하세요. 잘못 덮으면 앱이 깨지고 되돌리기 어렵습니다.

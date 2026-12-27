@@ -16,7 +16,7 @@
     → (pable studio 에 로그인돼 있으면 화면 없이) {앱}/auth/sso/callback?code=…&state=…
       → callback: state 비교 → 서버에서 code 교환(client secret) → 접근 토큰 ES256 검증 → 앱 세션 쿠키 → /
 
-[세션 없음·만료] → 페이지가 /auth/sso 로 보낸다 → 위 흐름(대개 화면 없이 다시 로그인)
+[세션 없음·만료] → 페이지가 "로그인하고 있어요" 화면을 주고 브라우저가 /auth/sso 로 넘어간다 → 위 흐름(대개 화면 없이 다시 로그인)
 [pable studio API] → 서버 라우트에서 getAccessToken() → Authorization: Bearer {접근 토큰}
 ```
 
@@ -27,6 +27,8 @@
 | `app/auth/sso/route.ts` | 로그인 시작 — **카드가 여는 주소**(`iss`·`login_hint`) |
 | `app/auth/sso/callback/route.ts` | 콜백 — code 교환·토큰 검증·앱 세션 발급 |
 | `app/page.tsx` (보호 페이지) | 세션 가드 + 역할 기반 기능 등급 |
+| `components/start-login.tsx` | 로그인 전 화면 — 브라우저가 `/auth/sso` 로 넘어간다(규칙 16) |
+| `app/layout.tsx` 의 `metadata` · `app/opengraph-image.tsx` | 링크 미리보기의 제목·소개·이미지 — "링크 미리보기" 절 |
 | `app/login/page.tsx` | **공개** 안내 페이지 — 로그아웃 뒤 도착·로그인 실패 문구·설정 미비 폴백 |
 | `app/auth/logout/route.ts` | refresh 폐기 + 쿠키 삭제 후 `/login` |
 | `lib/portal-server-token.ts` | (자동 발송 앱만) `getServerToken()` — 로그인한 사람 없이 시스템 메일을 보낼 서버 토큰(5분) |
@@ -97,6 +99,16 @@
     🚫 **"먼저 들어온 사람을 관리자로" 만들지 마라** — pable studio 는 공유받은 회사 사용자·(전체 공개 앱이면) 다른 회사 사람까지 들여보낸다.
     운영 관리자는 `is_owner_tenant === true && role === 'owner'`(아래 `isServiceAdmin`)로 판정하고, 사용 회사 안의 관리자는 멀티테넌트 참조 문서의 임명 절차로 만든다.
     화면은 "실제로 로그인한 배포 주소에서 해 주세요"로 안내한다. 일반 데이터의 저장·삭제는 막지 않는다(규칙 10 의 안내만).
+16. **로그인 전 페이지는 앱 주소에서 끝낸다(200) — 서버에서 `/auth/sso` 로 넘기지 않는다.** 메신저(Teams·카카오톡·Slack)는 링크 미리보기를 만들 때 로그인 없이 주소를 열고
+    서버가 넘기는 곳을 끝까지 따라간다 — `redirect('/auth/sso')` 면 pable studio 로그인 화면까지 가서, 앱 링크를 보내도 앱이 정한 제목·소개·이미지가 나오지 않는다.
+    그래서 보호 페이지는 세션이 없으면 `<StartLogin />` 을 돌려주고 브라우저가 넘어간다. 카드의 내용은 아래 "링크 미리보기" 절.
+    🚫 **`layout.tsx` 의 세션 확인은 페이지를 막지 못한다 — `redirect` 로 넘기든 `<StartLogin />` 을 돌려주든 똑같다.** Next.js 는 레이아웃과 그 아래 페이지를 함께 실행해,
+    로그인하지 않은 사람에게 가는 응답 본문에 페이지 내용이 그대로 실린다(화면에는 안 보여도 개발자 도구·curl 로 읽힌다). 그래서:
+    - **모든 보호 `page.tsx` 가 첫 줄에서 직접 확인한다** — `getSession()` → 없으면 `<StartLogin />`. 데이터는 그 뒤에 읽는다. 새 페이지를 만들 때도 같다.
+    - **레이아웃·병렬 슬롯(`@이름`)은 세션이 있을 때만 데이터를 읽고 그린다** — 메뉴·사이드바·최근 목록이 로그인하지 않은 사람에게 보이지 않게. 모양은 아래 "함께 쓰는 레이아웃" 예.
+    - 레이아웃에서만 막던 앱은 **페이지마다 확인을 먼저 넣고, 빠진 페이지가 없는지 본 다음** 레이아웃의 `redirect` 를 뺀다. 순서를 바꾸면 빠진 페이지가 그대로 열린다.
+    - `proxy.ts`(이전 `middleware.ts`)는 페이지를 실행하기 전에 막으므로 내용이 새지 않는다. 다만 거기서 넘기는 페이지에는 미리보기가 나오지 않는다 — 미리보기를 보일 페이지는
+      페이지가 직접 막게 한 뒤 가드에서 빼고, `/opengraph-image` 도 가드에서 뺀다(막히면 이미지만 빠진다).
 
 ### `lib/sso.ts` — 공용 모듈
 
@@ -734,13 +746,14 @@ export async function requireLiveSession(opts: { grantsPermission?: boolean } = 
 ### `app/page.tsx` — 세션 가드 + 역할 기반 기능 등급
 
 ```tsx
-import { redirect } from 'next/navigation'
+import { StartLogin } from '@/components/start-login'
 import { getSession } from '@/lib/sso'
 
 export default async function Page() {
   const session = await getSession()
-  // 세션 없음·만료 → 로그인 시작(/auth/sso). pable studio 에 로그인돼 있으면 화면 없이 돌아온다
-  if (!session) redirect('/auth/sso')
+  // 세션 없음·만료 → 로그인 시작(/auth/sso). pable studio 에 로그인돼 있으면 곧바로 돌아온다.
+  // 서버에서 redirect 하지 않는다 — 메신저가 링크 미리보기를 만들 때 이 앱의 제목·이미지를 읽게(데이터는 이 줄 뒤에서 읽는다)
+  if (!session) return <StartLogin />
 
   // 역할 기반 기능 등급 (role 만 사용; via/tenant_name 은 권한 게이트 금지)
   const canEdit = ['editor', 'owner'].includes(session.role)          // editor·owner
@@ -760,7 +773,69 @@ export default async function Page() {
 }
 ```
 > ⚠️ **UI 분기만으론 부족(보안)** — 보호 동작은 서버 라우트에서도 `getSession()` 으로 role 을 재검증한다(멀티테넌트 참조 문서의 서버 가드).
-> 다른 보호 페이지도 같은 두 줄(`getSession` → 없으면 `/auth/sso`)이다.
+> **보호 페이지는 하나도 빠짐없이** 같은 두 줄(`getSession` → 없으면 `<StartLogin />`)로 시작한다 — 레이아웃이 대신 막아 주지 않는다(규칙 16).
+
+메뉴처럼 여러 페이지가 함께 쓰는 레이아웃이 있으면 세션이 있을 때만 그린다(없는 앱은 만들지 않는다):
+
+```tsx
+// 함께 쓰는 레이아웃 — 예: app/(main)/layout.tsx. 막는 일은 각 page.tsx 가 한다
+import { getSession } from '@/lib/sso'
+
+export default async function MainLayout({ children }: { children: React.ReactNode }) {
+  const session = await getSession()
+  // 로그인 전 — 메뉴와 데이터 없이 페이지가 돌려주는 <StartLogin /> 만 보인다
+  if (!session) return <>{children}</>
+  return (
+    <div>
+      <nav>{session.name}</nav>
+      {children}
+    </div>
+  )
+}
+```
+
+### `components/start-login.tsx` — 로그인 전 화면 (규칙 16)
+
+```tsx
+'use client'
+import { useEffect, useState } from 'react'
+
+const TRIED_AT = 'sso_auto_login_at'
+
+/** 넘어가도 되면 시각을 적고 true — 15초 안에 이미 넘어갔으면 false(로그인하고 돌아왔는데 세션이 없는 반복을 끊는다) */
+function markAttempt(): boolean {
+  try {
+    if (Date.now() - Number(sessionStorage.getItem(TRIED_AT)) < 15_000) return false
+    sessionStorage.setItem(TRIED_AT, String(Date.now()))
+    return true
+  } catch {
+    return false // 저장소를 못 쓰면 반복을 막을 수 없다 — 버튼으로만
+  }
+}
+
+/**
+ * 로그인 전 화면 — 페이지는 200 으로 끝나고(링크 미리보기가 이 앱의 정보를 읽는다) 브라우저만 로그인으로 넘어간다.
+ * 서버 redirect 와 달리 스크립트 이동은 브라우저가 반복을 끊어 주지 않아 markAttempt 로 끊는다. 멈췄으면 문구를 바꿔 버튼을 누르게 한다.
+ */
+export function StartLogin({ href = '/auth/sso' }: { href?: string }) {
+  const [stopped, setStopped] = useState(false)
+  useEffect(() => {
+    const go = markAttempt()
+    if (go) window.location.replace(href)
+    // 넘어가는 중이면 8초 기다려 보고, 멈춘 것이면 바로
+    const timer = setTimeout(() => setStopped(true), go ? 8_000 : 0)
+    return () => clearTimeout(timer)
+  }, [href])
+
+  return (
+    <main style={{ padding: 24, fontFamily: 'system-ui, sans-serif' }}>
+      <p role="status">{stopped ? '로그인이 필요해요. 아래 버튼을 눌러 주세요.' : '로그인하고 있어요. 화면이 넘어가지 않으면 아래 버튼을 눌러 주세요.'}</p>
+      <a href={href}>로그인</a>
+    </main>
+  )
+}
+```
+> 모양은 앱 디자인에 맞춰도 되지만 15초 확인은 지우지 않는다. 이 화면에는 사용자·업무 데이터를 두지 않는다(로그인하지 않은 사람이 본다).
 
 ### `app/login/page.tsx` — 공개 안내 (세션 불필요)
 
@@ -937,6 +1012,60 @@ export function AccountWatcher() {
 - **창으로 못 막는 것** — 자동 저장·주기 동기화처럼 탭이 뒤에 있는 동안 나가는 쓰기. 그런 기능이 있으면 요청에 화면을 그린 계정(`portal_sub`)을 함께 보내고, 서버가 `session.portal_sub` 와 다르면 412 로 거절해 화면이 새로고침을 안내하게 한다.
 - 창의 버튼 모양은 앱의 디자인에 맞춰도 된다. 문구와 `showModal` 은 그대로 둔다.
 - 실제 왕복은 배포에서 확인한다 — `DEV_BYPASS_SSO` 의 mock 세션은 고정이라 계정이 바뀌지 않는다.
+
+## 링크 미리보기 — 메신저에 앱 주소를 붙였을 때 (`app/layout.tsx`·`app/opengraph-image.tsx`)
+
+로그인을 붙일 때 **함께 만든다**. 제목·소개·이미지는 **셋 다** 이 앱 것으로 채운다 — 규칙 16 을 지키면 메신저가 이 앱에서 멈추므로 빠진 칸은 비어 보인다.
+사용자에게 따로 묻지 않고 앱 이름과 하는 일 한 줄로 만든 뒤, 완료 보고에 "메신저에 주소를 붙이면 이 앱 이름으로 보여요"라고 한 줄만 적는다.
+
+```tsx
+// app/layout.tsx — 있는 파일의 metadata 만 바꾼다(레이아웃 본문은 그대로)
+import type { Metadata } from 'next'
+
+const TITLE = '회의실 예약' // 앱 이름
+const DESCRIPTION = '빈 회의실을 찾아 바로 예약하세요' // 하는 일 한 줄
+
+export const metadata: Metadata = {
+  title: TITLE,
+  description: DESCRIPTION,
+  // 카드의 제목·소개는 Next.js 가 위 title·description 으로 채운다 — 여기에 다시 적으면 페이지마다 바꾼 제목이 카드에 나오지 않는다
+  openGraph: { type: 'website', locale: 'ko_KR', siteName: TITLE },
+}
+```
+
+```tsx
+// app/opengraph-image.tsx — 카드 이미지(1200×630). Next.js 가 og:image 로 넣어 준다. 글자·바탕색은 앱에 맞춘다
+import { ImageResponse } from 'next/og'
+
+export const alt = '회의실 예약'
+export const size = { width: 1200, height: 630 }
+export const contentType = 'image/png'
+
+export default function Image() {
+  return new ImageResponse(
+    (
+      <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#1f3a5f', color: '#ffffff' }}>
+        <div style={{ fontSize: 96 }}>회의실 예약</div>
+        <div style={{ marginTop: 24, fontSize: 40 }}>빈 회의실을 찾아 바로 예약하세요</div>
+      </div>
+    ),
+    size,
+  )
+}
+```
+
+- 🚫 **미리보기에 실제 데이터를 넣지 마라** — 링크를 받은 **누구나 로그인 없이** 본다. 사람 이름·고객사·금액·문서 제목은 제목·소개·이미지 어디에도 두지 않는다.
+  회사 밖에 알려지면 안 되는 앱이면 소개도 일반적인 말로 쓴다.
+- 페이지마다 제목을 다르게 하려면 그 `page.tsx` 에 `export const metadata = { title: '예약 상세' }` 만 적는다(일반적인 이름만 — `generateMetadata` 에서 DB 를 읽지 않는다).
+  페이지에는 `openGraph` 를 적지 않는다 — 레이아웃의 값을 통째로 바꿔 이미지와 사이트 이름이 사라진다.
+- 준비한 그림이 있으면 `app/opengraph-image.tsx` 대신 `app/opengraph-image.png`(1200×630)를 둔다. 둘을 함께 두지 않는다.
+- `metadataBase` 는 적지 않는다 — Vercel 배포에서는 Next.js 가 이미지 주소를 상용 주소로 만든다(빌드의 `metadataBase` 경고는 그대로 둬도 된다).
+- **이미 만든 앱**에서 "링크를 보내면 pable studio 로 나온다"·"미리보기가 이상하다"고 하면 이 절과 규칙 16 만 적용한다(로그인 라우트는 건드리지 않는다) → 재배포.
+  시작하기 전에 `app/` 의 모든 `page.tsx`·`layout.tsx`·`@이름` 을 훑어 **세션 확인이 없는 보호 페이지**와 **세션 없이 데이터를 읽는 레이아웃·슬롯**을 찾아 함께 고친다(규칙 16) —
+  레이아웃에서만 막던 앱은 지금도 페이지 내용이 응답에 실려 나가고 있다. 찾았으면 완료 보고에 고친 사실을 적는다.
+- **확인은 두 단계다.** ① `curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' {배포 주소}` 가 `200` 이고 뒤에 주소가 없다 — 넘기는 응답에도 `og:title` 이 들어 있어 이것부터 봐야 한다.
+  ② `curl -s {배포 주소} | grep -o 'og:[a-z_]*" content="[^"]*"'` 에 이 앱의 제목·소개·이미지가 있다.
+  메신저는 주소마다 카드를 저장해 두므로 고친 뒤에도 같은 주소는 한동안 옛 카드가 나올 수 있다(카카오톡은 카카오 디벨로퍼스의 공유 디버거에서 저장된 카드를 지운다).
 
 ## 컬러 모드 (선택 — 앱에 다크 모드가 있을 때만)
 
@@ -1342,6 +1471,8 @@ export async function GET(req: Request) {
 - [ ] 사내 데이터를 부르면 필요한 스코프가 승인됐다(승인 스코프 0개면 본인 조회도 401)
 - [ ] 로컬에서 실제 로그인을 시험하면 등록의 로컬 포트가 띄운 포트와 같고, `DEV_BYPASS_SSO` 가 꺼져 있다
 - [ ] `/login` 이 세션 없이 열린다(공개 페이지) · 로그아웃 링크가 `<a href="/auth/logout">` 이다
+- [ ] (링크 미리보기) 로그인하지 않고 배포 주소를 열면 다른 곳으로 넘어가지 않고 200 이며 `og:title`·`og:description`·`og:image` 가 이 앱 것이다 · 실제 데이터가 없다
+- [ ] 보호 `page.tsx` 가 **모두** 첫 줄에서 세션을 확인하고, 레이아웃·병렬 슬롯은 세션이 있을 때만 데이터를 읽는다(규칙 16) — 로그인하지 않고 받은 응답 본문(`curl -s`)에 업무 데이터가 없다
 - [ ] 브라우저 저장소·클라이언트 캐시에 사용자 데이터를 두면 키에 `portal_sub` 가 들어 있다(규칙 14)
 - [ ] 세션은 콜백이 이름을 정한 claim 만 담는다 — 토큰을 펼쳐 넣지 않았다(`...payload`), 세션에 칸을 더했으면 형식 확인도 함께 적었다(규칙 5)
 - [ ] 권한을 주고받는 쓰기(첫 관리자 등록·임명·회수·역할 변경)는 `requireLiveSession({ grantsPermission: true })` 로 연다(규칙 15)
@@ -1375,6 +1506,8 @@ export async function GET(req: Request) {
 | 로컬·미리보기에서 관리자 임명이 `dev_bypass` 로 거절된다 | 정상 — 가짜 로그인으로는 권한을 바꾸지 않는다(규칙 15) | 배포 주소에서 실제로 로그인해 시험한다 |
 | 로그인 직후 `/login?error=failed` | 토큰 검증 실패 — `PORTAL_URL` 이 pable studio 정본 주소(발급자)와 다르다 | `claim_portal_sso_key` 결과가 알려 준 발급자 주소, 또는 pable studio "SSO 키 · 스코프" 창의 "pable studio 주소" 값과 글자 그대로 대조 → 고친 뒤 재배포 |
 | 로컬에서 [로그인]을 누르면 pable studio 를 거치지 않고 테스트 사용자로 바로 들어온다 | `DEV_BYPASS_SSO=true` 가 켜져 있다(mock 세션) | 실제 왕복을 시험하려면 `.env.development.local` 의 `DEV_BYPASS_SSO` 줄을 지우거나 `false` 로 두고 개발 서버를 다시 띄운다 |
+| 앱 링크를 메신저로 보내면 미리보기에 앱이 정한 제목·이미지가 아니라 pable studio 의 카드가 나온다 | 로그인하지 않은 요청을 서버가 `/auth/sso` 로 넘긴다(`redirect('/auth/sso')`·가드 파일) — 메신저가 pable studio 로그인 화면까지 따라갔다 | 규칙 16 과 "링크 미리보기" 절을 적용하고 재배포한 뒤 그 절의 두 단계로 확인한다(메신저에는 옛 카드가 한동안 남는다) |
+| 자동으로 넘어가지 않고 "로그인이 필요해요" 와 버튼만 보인다 | 같은 탭에서 15초 안에 다시 열었다(새로고침·로그아웃 직후·로그인 화면에서 뒤로 가기) — 반복을 막으려고 기다리는 것이라 정상이다. 늘 그렇다면 브라우저가 쿠키·저장소를 막았다 | [로그인]을 누른다. 눌러서 `/login?error=expired` 로 가면 쿠키를 막은 것이다 — 이 사이트의 쿠키를 허용하거나 다른 브라우저로 연다 |
 | `/login?error=config` | 설정값 누락 또는 비밀값 불일치(재발급 뒤 옛 값) | 설정값 키 이름 확인 → 재배포. 비밀값 재발급 뒤엔 `claim_portal_sso_key`(force) 로 교체 |
 | 데이터 API 가 `portal_error` 401 | 승인 스코프 0개 · 다른 회사 계정 · DEV_BYPASS | 스코프 승인 상태 확인. mock 은 원래 pable studio API 를 못 부른다 |
 | 로그인 1분 뒤부터 데이터가 `sso_required` · 삭제 같은 동작마다 다시 로그인 | 로그인 유지(refresh) 미발급 | ① pable studio 에서 로그아웃했다가 다시 로그인(오래된 pable studio 로그인·Teams 안에서 시작한 로그인은 로그인 유지를 받지 못한다) ② 그래도 같으면 위 Bearer 절·출시 전 체크리스트 — pable studio 관리자에게 로그인 유지 설정 확인 |

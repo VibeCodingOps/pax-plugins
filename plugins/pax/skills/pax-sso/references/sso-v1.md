@@ -6,7 +6,7 @@
 > 1. `get_portal_registration` 의 `ssoProtocol` 이 `'v1'` 이다(이미 v1 키를 받은 기존 등록).
 > 2. 앱에 v1 로그인 코드가 **이미 있다** — 토큰을 주소로 받는 `app/auth/sso/route.ts` 와 `SSO_SECRET` 을 쓰는 코드.
 >
-> 할 수 있는 일은 그 앱의 **유지보수**뿐이다 — 로그인 버그 수정, 사내 데이터 호출 추가, 서비스 ID 교정, 키 교체 배선.
+> 할 수 있는 일은 그 앱의 **유지보수**뿐이다 — 로그인 버그 수정, 사내 데이터 호출 추가, 서비스 ID 교정, 키 교체 배선, 링크 미리보기.
 > 앱에 아직 로그인 코드가 없는데 `ssoProtocol` 이 `'v1'` 이면 이 코드를 새로 만들지 말고 멈춘다(SKILL.md 규칙 -0.5 — "이 앱에는 지금 pable studio 로그인을 붙일 수 없어요. pable studio 관리자에게 문의해 주세요" — 사용자에게 방식 이름을 말하지 않는다). 등록의 방식은 바뀌지 않으므로 v1 앱을 v2 로 옮기는 것도 이 문서 범위가 아니다.
 > v1 코드에 v2 파일(`/auth/sso/callback`·`SSO_CLIENT_SECRET`)을 더하지도 마라 — 두 방식을 섞으면 로그인이 되지 않는다.
 
@@ -327,6 +327,10 @@ function buildDevMockSession(): Session {
 }
 ```
 > ⚠️ **UI 분기만으론 부족(보안)** — 편집·관리·삭제 같은 보호 동작은 **서버 라우트에서도 role 을 재검증**해야 한다(클라이언트 분기는 URL 직접 호출을 못 막음). v1 서버 가드는 아래 §5.
+
+**링크 미리보기 — "링크를 메신저로 보내면 pable studio 로 나온다"고 할 때만.** 위 페이지의 `redirect(…)` 때문에 메신저가 pable studio 까지 따라간 것이다.
+`sso-v2.md` 의 `components/start-login.tsx` 와 "링크 미리보기" 절(`app/layout.tsx` 의 `metadata`·`app/opengraph-image.tsx`)을 그대로 만들고, 페이지의 `redirect(주소)` 를
+`return <StartLogin href={주소} />` 로 바꾼다(주소는 지금 코드의 값 그대로 — `/auth/sso` 로 바꾸지 마라). `layout.tsx` 에서만 막던 앱이면 `sso-v2.md` 규칙 16 대로 **페이지마다 확인을 먼저 넣는다** — 레이아웃의 확인은 페이지 내용이 나가는 것을 막지 못한다.
 
 ### `app/login/page.tsx` — 공개 로그인 안내 (규칙 7)
 
