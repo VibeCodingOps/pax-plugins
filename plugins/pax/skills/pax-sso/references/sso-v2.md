@@ -62,6 +62,8 @@
    · `via`(owner·global·grant) · `network_zone` · `auth_time`. 🚫 **토큰을 통째로 펼쳐 세션에 넣지 마라**(`...payload`·표준 claim 만 빼고 나머지 승계) —
    pable studio 가 claim 을 더하면 앱이 모르는 값이 세션에 들어오고, PR 보안 게이트도 이 형태를 막는다. 세션에 칸을 더하려면 이 표에 이름과 형식 확인을 함께 적는다.
    `scopes` 는 세션에 두지 않는다 — 로그인할 때의 사본일 뿐이고, 스코프는 pable studio 가 API 를 부를 때마다 판정한다(`403 scope_mismatch`).
+   조직 클레임(`org_unit_id`·`department`·`job_title` — 회사가 pable studio 에서 조직을 만들고 앱이 '조직 조회'를 받았을 때만 온다)도 세션에 옮기지 않는다 —
+   로그인할 때의 사본이라 조직이 바뀌면 낡는다. 부서·직책은 필요할 때 `portal-api.md` 의 "조직도·부서"로 읽고, 부서는 이름이 아니라 조직 id 로 저장한다.
    pable studio 의 계정 키(이 앱 전용 가명)는 `portal_sub` 다 — 이메일과 달리 바뀌지 않으니 새로 만드는 사용자 테이블의 키로 권한다.
    세션에는 **`oid` 가 없다**(토큰에는 와도 콜백이 옮기지 않는다) — 멀티테넌트 참조 문서의 관리자 표(`service_tenant_admins.user_oid`)에는 `portal_sub` 를 넣고 그 문서의 **v2 매칭**
    (계정 키 우선 · 이메일은 계정 키가 없는 행만 · 맞으면 바로 백필)을 쓴다. 🚫 **권한을 이메일만으로 맞추지 마라** — 메일 주소가 다른 사람에게
@@ -842,6 +844,8 @@ export function StartLogin({ href = '/auth/sso' }: { href?: string }) {
 
 ```tsx
 // 공개 로그인 안내 페이지 — 로그아웃 뒤 도착·로그인 실패·설정 미비 폴백. 세션이 필요 없어야 한다(아니면 무한 리다이렉트).
+import { CLIENT_ID, PORTAL_ORIGIN } from '@/lib/sso'
+
 const MESSAGES: Record<string, string> = {
   cancelled: '로그인을 취소했어요.',
   denied: '이 서비스를 쓸 권한이 없어요. pable studio 관리자에게 문의해 주세요.',
@@ -856,11 +860,17 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const { error } = await searchParams
   // 고정 문구만 — 쿼리 원문을 화면에 그대로 출력하지 않는다. hasOwn: ?error=constructor 같은 값이 Object 의 상속 속성(함수)을 꺼내지 않게
   const message = error ? (Object.hasOwn(MESSAGES, error) ? MESSAGES[error] : MESSAGES.failed) : null
+  // 권한이 없으면 pable studio 에서 권한을 요청하는 링크 — 회사가 이 앱을 '목록 공개'로 둔 경우 거기서 요청한다(아니면 그 화면이 요청할 수 없다고 알려 준다).
+  // 개발 중인 앱(`dev-…`)은 pable studio 앱 목록에 없어 링크를 두지 않는다. 주소는 설정값으로만 만든다(쿼리로 만들지 않는다)
+  const requestHref = error === 'denied' && PORTAL_ORIGIN && CLIENT_ID && !CLIENT_ID.startsWith('dev-')
+    ? `${PORTAL_ORIGIN}/dashboard/services?service=${encodeURIComponent(CLIENT_ID)}&request=1`
+    : null
   return (
     <main style={{ padding: 24, fontFamily: 'system-ui, sans-serif' }}>
       <h1>pable studio 계정으로 로그인해 주세요</h1>
       <p>이 서비스는 pable studio 계정으로 로그인해요. 아래 버튼을 누르면 pable studio에서 로그인한 뒤 이 서비스로 돌아와요.</p>
       {message && <p role="alert">{message}</p>}
+      {requestHref && <p><a href={requestHref}>pable studio에서 이 서비스 권한 요청하기</a></p>}
       <a href="/auth/sso">pable studio로 로그인</a>
     </main>
   )
@@ -1350,7 +1360,7 @@ export async function sendSystemMail(mail: {
           contentType: mail.contentType ?? 'Text',
           to: mail.to,
           fromName: FROM_NAME,
-          // 본문 이미지 — 있을 때만(CID 인라인 첨부. 일반 첨부는 pable studio 가 받지 않는다)
+          // 본문 이미지 — 있을 때만(CID 인라인 첨부. 시스템 메일은 파일 첨부를 받지 않는다)
           ...(mail.images?.length ? { attachments: mail.images.map((i) => ({ ...i, isInline: true })) } : {}),
         }),
         cache: 'no-store',

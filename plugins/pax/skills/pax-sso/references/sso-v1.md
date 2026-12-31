@@ -434,7 +434,8 @@ if (session.oid && matched) {
 - 호출 인증 = **세션 쿠키에 담긴 재서명 JWT 를 그대로 `Authorization: Bearer`** 로 전달한다(`SSO_SECRET` 으로 HS256 서명된 토큰). `payload.service` 가 자기 서비스 ID 와 같아야 한다.
 - **Bearer 호출 자격** = SSO 키 발급 + `granted_scopes` 1개 이상. 스코프 0개면 본인 조회도 401.
 - **호출 대상 주소는 세션의 `portal_origin` 우선, env `PORTAL_URL` 폴백**(§4 `resolvePortalOrigin`). 쿠키를 직접 읽지 말고 반드시 `getSession()`(서명 검증 통과)을 거친다.
-- 엔드포인트·스코프·에러 규칙은 `portal-api.md` 와 같다.
+- 엔드포인트·스코프·에러 규칙은 `portal-api.md` 와 같다. 단 **메일 본문·첨부·답장·초안·정리·자동응답·메일 필터와 일정 초대 응답은 이 세션 토큰으로 부를 수 없다**(403 `login_token_required`) — 메일은 목록과 보내기만 된다.
+  요청받으면 목록과 `webLink`(Outlook 에서 열기)까지만 만들고 알린다: "이 앱에서는 받은 메일 목록까지만 보여 드릴 수 있어요. 본문은 Outlook 에서 열리게 만들어 드릴게요."
 
 ```ts
 // 서버 라우트 안에서 — 검증된 세션의 토큰과 origin 을 함께 쓴다.
