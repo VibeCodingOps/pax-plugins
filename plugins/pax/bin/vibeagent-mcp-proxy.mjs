@@ -43,7 +43,7 @@ const REQUIRE_PROJECT_DIR = process.argv.includes('--require-project-dir');
 
 const PROTOCOL_VERSION = '2025-06-18';
 // version 은 마켓플레이스 배포 시 아래 placeholder 가 실제 버전으로 치환됨(단일 소스: src/lib/pluginVersion.ts).
-const SERVER_INFO = { name: 'pax-local-ai', version: '2.7.3' };
+const SERVER_INFO = { name: 'pax-local-ai', version: '2.8.2' };
 // 서버가 "이 사용자가 구버전인가"를 알 수 있는 유일한 신호. 서버는 **헤더 부재 = 기능 도입 이전 버전**으로
 // 판정하므로 값이 이상해도 보내는 것 자체는 유지한다(baked 상수라 실패할 수 없다).
 // 비-ASCII/제어문자가 섞이면 fetch 가 TypeError 를 던져 **전 도구 호출이 실패**하므로 필터는 필수.
@@ -363,6 +363,24 @@ const TOOLS = [
       properties: {
         system: { type: 'string', description: '디자인 시스템 이름 (발행본이 여러 개일 때만 지정)' },
       },
+    },
+  },
+  {
+    name: 'list_hub_datasets',
+    description:
+      '이 회사의 사내 허브(회사 공용 데이터를 두는 사내 저장소)에 어떤 데이터셋이 있는지 조회합니다(read-only). 회사 공용 데이터를 읽거나 쓰는 기능을 만들기 전에, 새 테이블을 만들기 전에 먼저 호출하세요. 이름·제목만 돌려줍니다(칸은 get_hub_dataset). 연결되지 않은 회사는 connected:false 를 돌려줍니다.',
+    inputSchema: NOARGS,
+  },
+  {
+    name: 'get_hub_dataset',
+    description:
+      '사내 허브 데이터셋 하나의 칸(이름·종류·넣을 때 규칙)을 조회합니다(read-only). 허브를 읽고 쓰는 코드를 쓰기 전에 실제 칸 이름을 확인하세요. 이름은 list_hub_datasets 가 준 것만 씁니다.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dataset: { type: 'string', description: '데이터셋 이름 (list_hub_datasets 의 이름 그대로)' },
+      },
+      required: ['dataset'],
     },
   },
   {
