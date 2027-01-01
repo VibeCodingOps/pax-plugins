@@ -62,6 +62,7 @@ if (isServiceAdmin) {
 
 ```ts
 await db.from('audit_logs').insert({
+  actor_sub: session.portal_sub, // 누구인지는 이것으로 — 이메일은 그때 값
   actor_email: session.sub,
   actor_tenant_id: session.tenant_id,
   target_tenant_id: targetTenantId,
@@ -96,7 +97,7 @@ CREATE UNIQUE INDEX ON service_tenant_admins (tenant_id, user_oid) WHERE user_oi
 ALTER TABLE service_tenant_admins ENABLE ROW LEVEL SECURITY;
 ```
 
-**왜 `user_email` 이 PK 인가 (바꾸지 마라)** — 임명은 그 사람이 이 앱에 처음 로그인하기 **전에도** 한다. 그때 아는 것은 이메일뿐이고 계정 키(`portal_sub`)는 첫 로그인에서야 생긴다. 그래서 `user_oid` 는 **nullable 컬럼**이고, 첫 로그인 때 채운 뒤로는 계정 키로만 맞춘다(칸 이름은 옛 표와 호환하려고 그대로 둔다).
+**왜 `user_email` 이 PK 인가 (바꾸지 마라)** — 임명은 그 사람이 이 앱에 처음 로그인하기 **전에도** 한다. 그때 아는 것은 이메일뿐일 수 있다 — 계정 키(`portal_sub`)는 그 사람이 로그인하거나 구성원 목록에서 골라야 안다. 그래서 `user_oid` 는 **nullable 컬럼**이고, 첫 로그인 때 채운 뒤로는 계정 키로만 맞춘다(칸 이름은 옛 표와 호환하려고 그대로 둔다).
 
 #### 매칭 — `user_oid` 칸에 `portal_sub` 를 넣는다
 
@@ -131,7 +132,7 @@ if (byEmail) {
 ```
 
 - 이메일 절이 남는 창은 **임명 뒤 첫 로그인 전**뿐이다. 임명할 때 그 사람이 이미 이 앱에 로그인한 적이 있으면(자체 사용자 표에 `portal_sub` 가 있으면)
-  `user_oid` 를 함께 채워 둔다 — 그러면 그 창도 없다.
+  `user_oid` 를 함께 채워 둔다 — 그러면 그 창도 없다. 구성원 목록에서 골라 임명하는 앱은 그 사람의 `sub` 를 넣는다(`portal_sub` 와 같은 값 — `portal-api.md` "사람을 저장할 때", `null` 이면 비워 둔다).
 
 임명은 A회사 운영자만(권장), 또는 B회사 첫 사용자 self-claim 후 A 승인(bootstrap). 이메일 도메인만으로 자동 admin은 피한다. 임명/회수는 감사 로그에 기록.
 임명·회수·self-claim 은 `requireLiveSession({ grantsPermission: true })` 로 연다 — 가짜 로그인(로컬 실행·실제 서버 미리보기)이면 거절된다(`sso-v2.md` 규칙 15).

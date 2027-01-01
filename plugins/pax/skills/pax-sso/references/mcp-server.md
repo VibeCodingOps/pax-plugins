@@ -316,7 +316,7 @@ function buildServer(caller: McpCaller): McpServer {
       // 이 요청에는 로그인 세션이 없어 서버 전용 키로 읽는다 — 그래서 회사·사람으로 반드시 거른다(규칙 8). 내보낼 칸만 고른다
       let q = db.from('tasks').select('id, title, done, due_date')
         .eq('tenant_id', caller.tenantId)
-        .eq('owner_portal_sub', caller.portalSub) // ← 사용자 표의 키(portal_sub 또는 이메일)
+        .eq('owner_portal_sub', caller.portalSub) // ← 사용자 표의 키(portal_sub — 이미 이메일로 만든 앱은 이메일)
       if (done !== undefined) q = q.eq('done', done)
       const { data, error } = await q.limit(100)
       if (error) return { content: [{ type: 'text', text: '지금은 데이터를 읽을 수 없어요.' }], isError: true }

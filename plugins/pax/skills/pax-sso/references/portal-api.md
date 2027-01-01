@@ -41,8 +41,8 @@ const res = await fetch(`${access.portalOrigin}/api/org/users/${encodeURICompone
 
 | 메서드 | 경로 | 요구 스코프 | 용도 |
 |---|---|---|---|
-| GET | `/api/org/users` | `graph.User.Read.All` (또는 `.app`) | 조직 구성원 전체 |
-| GET | `/api/org/users/{email}` | 동일 (**본인 조회는 scope 면제**) | 특정 사용자 + 프로필 사진 |
+| GET | `/api/org/users` | `graph.User.Read.All` (또는 `.app`) | 조직 구성원 전체 — `users[]`(`id`·`sub`·`displayName`·`mail`·`jobTitle`·`department`). 고른 사람은 `sub` 로 저장(아래 "사람을 저장할 때") |
+| GET | `/api/org/users/{email}` | 동일 (**본인 조회는 scope 면제**) | 특정 사용자(`user` — 위와 같은 칸) + 프로필 사진 |
 | GET | `/api/org/me` | `portal.Org.Read`(민감 — '조직 조회') 또는 `graph.User.Read.All` | **로그인한 사람**의 소속·직책·직급·담당 업무·상위 조직장 — 앱 안의 권한 판정용 |
 | GET | `/api/org/directory` | `portal.Org.Read`(민감 — 스튜디오 화면 이름 '조직 조회') 또는 `graph.User.Read.All` | 회사 조직 — **오래가는 조직 id**·소속(주소속·겸직)·직책·직급·담당 업무. 회사가 pable studio 에서 조직을 만들었을 때만(아니면 409) |
 | PUT | `/api/org/subscription` | `portal.Org.Read` 또는 구성원 목록 스코프 | 조직이 바뀌면 신호를 받을 앱 주소 등록 — 아래 절 |
@@ -78,6 +78,46 @@ const res = await fetch(`${access.portalOrigin}/api/org/users/${encodeURICompone
 
 ## 엔드포인트별 핵심 스펙
 
+### 사람을 저장할 때 — 고유키 `sub`
+
+담당자·결재자·공유 대상·작성자처럼 **사람을 앱 DB 에 적는 칸은 고유키로** 둔다. 고유키는 pable studio 가 이 앱에 정해 준 그 사람의 값이다 — 로그인한 사람은 `session.portal_sub`, 목록에서 고른 사람은 응답의 `sub` 이고 **두 값이 같다**.
+
+- 🚫 **이메일을 키로 저장하지 마라** — 이메일은 바뀌고, 퇴사한 사람의 주소가 다른 사람에게 다시 배정된다(그 사람이 이전 사람의 담당·결재를 물려받는다). 이름·이메일은 보여 주거나 메일을 보낼 때 목록에서 읽어 붙인다.
+- `sub` 가 오는 곳 — `/api/org/users` 의 `users[]` · `/api/org/users/{email}` 의 `user` · `/api/org/directory` 의 `people[]`·`leftPeople[]` · `/api/org/me` 의 `person` · `/api/org/chart` 의 `people[]`.
+- 대소문자까지 그대로 저장하고 비교한다(`toLowerCase` 하지 마라). **앱마다 다른 값**이라 다른 앱의 DB 로 옮기면 맞지 않는다.
+- **`sub` 가 `null` 인 사람**은 pable studio 에 한 번도 로그인하지 않은 사람이다. 고르지 못하게 막지 말고 같은 줄의 `id` 를 임시로 적어 두었다가, 그 사람이 앱에 들어오면 고유키로 바꾼다(아래 레시피).
+- `headId`·`managerId`·`memberIds` 와 `/api/org/me` 의 `path[].headId` 는 고유키가 아니라 `people[].id` 다. 조직장을 결재자로 저장할 때는 `/api/org/directory` 의 `people` 에서 그 `id` 를 찾아 `sub` 로 저장한다.
+- 이미 `id` 로 저장한 앱은 그대로 동작한다(`id` 도 계속 온다). 이미 만든 앱의 저장 방식은 사용자가 원할 때만 바꾼다 — 고유키 칸을 더하고 아래 순서로 채운다.
+- 기존 방식(v1) 앱에는 `sub` 가 언제나 `null` 이다 — `id`(세션의 `oid` 와 같은 값)로 저장한다.
+
+```ts
+// lib/studio-person.ts — 다른 사람을 가리키는 칸의 모양과 비교. DB 에는 두 칸(예: approver_sub · approver_org_id, 둘 다 NULL 가능)으로 둔다
+/** sub 고유키 · orgId 고유키가 아직 없는 사람의 임시 값(목록의 id). 둘 중 하나만 채운다 */
+export type PersonRef = { sub: string | null; orgId: string | null }
+type Listed = { id: string; sub?: string | null }
+
+/** 목록에서 고른 사람 → 저장할 값. 서버에서 목록을 읽어 만든다(화면이 보낸 고유키를 확인 없이 저장하지 않는다) */
+export const personRef = (p: Listed): PersonRef => (p.sub ? { sub: p.sub, orgId: null } : { sub: null, orgId: p.id })
+
+/** 저장해 둔 사람을 목록에서 찾기 — 이름·이메일을 보여 줄 때, leftPeople 에서 퇴사했는지 볼 때 */
+export const findPerson = <P extends Listed>(people: P[], ref: PersonRef): P | undefined =>
+  people.find((p) => (ref.sub !== null ? p.sub === ref.sub : p.id === ref.orgId))
+
+/** 저장해 둔 사람이 로그인한 사람인가 — portalSub 는 session.portal_sub, orgId 는 /api/org/me 의 person.id(모르면 null) */
+export const isPerson = (ref: PersonRef, me: { portalSub: string; orgId: string | null }): boolean =>
+  ref.sub !== null ? ref.sub === me.portalSub : ref.orgId !== null && ref.orgId === me.orgId
+```
+
+```ts
+// 임시로 적어 둔 값을 고유키로 — 로그인한 사람이 앱을 열 때 서버에서. myOrgId 는 /api/org/me 의 person.id
+// (회사가 조직을 만들지 않아 409 면 본인 조회 /api/org/users/{session.sub} 의 user.id — 본인은 스코프가 따로 필요 없다)
+await db.from('approvals')
+  .update({ approver_sub: session.portal_sub, approver_org_id: null })
+  .eq('tenant_id', session.tenant_id)
+  .is('approver_sub', null) // 이미 고유키가 있는 줄은 건드리지 않는다
+  .eq('approver_org_id', myOrgId)
+```
+
 ### 조직도·부서 — GET /api/org/me · GET /api/org/directory · GET /api/org/chart
 
 부서·팀·직책·담당 업무로 데이터를 나누거나 권한을 가르는 앱(팀별 업무 · 결재선 · 부서 문서함 · "우리 팀 것만" · "인사담당1 만")은 여기를 따른다.
@@ -91,9 +131,12 @@ const res = await fetch(`${access.portalOrigin}/api/org/users/${encodeURICompone
 | 회사가 아직 조직을 만들지 않았을 때 조직도 보여 주기 | `/api/org/chart` |
 
 - **이름이 아니라 id 로 저장한다.** 부서·직책·직급·담당 업무 이름은 바뀐다 — 앱에 부서 표를 따로 만들거나 이름을 키로 저장하지 마라.
-  `units[].id` · `titles[].id` · `people[].id` 를 저장하고, 이름은 보여 줄 때 `/api/org/directory` 에서 다시 읽어 붙인다.
-- **사람은 `people[].id` 로 맞춘다.** 로그인한 사람은 `/api/org/me` 의 `person.id` 가 같은 값이다(앱 세션에는 이 값이 없다). 🚫 **이메일로 조직의 사람을 찾아 권한을 정하지 마라** — 주소가 다른 사람에게 다시 배정되면 권한이 넘어간다.
+  조직은 `units[].id`, 직책·직급·담당 업무는 `titles[].id` 를 저장하고(사람은 아래 줄 — 고유키), 이름은 보여 줄 때 `/api/org/directory` 에서 다시 읽어 붙인다.
+- **사람은 고유키로 맞춘다.** `people[].sub` 가 그 사람이 로그인했을 때의 `session.portal_sub` 와 같은 값이다. `sub` 가 `null` 인 사람만 `id` 로 적어 두고 `/api/org/me` 의 `person.id` 와 맞춘다(위 "사람을 저장할 때"). 🚫 **이메일로 조직의 사람을 찾아 권한을 정하지 마라** — 주소가 다른 사람에게 다시 배정되면 권한이 넘어간다.
 - **같은 팀·같은 직급이라도 담당 업무로 갈린다** — "인사담당1 은 되고 인사담당2 는 안 된다"는 담당 업무 **id** 로 판정한다. 담당 업무 목록은 회사 관리자·조직 편집자가 pable studio 에서 만든다(앱에서 만들지 않는다).
+- **조직과 직책·담당 업무를 함께 볼 때는 한 소속 안에서 본다** — "A팀 팀장"은 `hasPosition(me, 팀장_id, { unitId: A팀_id })` 다. 🚫 `inUnit(...) && hasPosition(...)` 으로 잇지 마라 — A팀 팀원이면서 B팀 팀장인 겸직자가 통과한다.
+- **조건으로 쓸 조직이 비어 있으면 거절한다** — 앱 설정에서 조직을 아직 고르지 않았을 때 `within` 을 빼고 부르면 "어느 조직이든 팀장이면 통과"가 된다. `within` 을 빼는 것은 처음부터 조직을 가리지 않는 조건일 때만이다.
+- **조직장과 직책은 다르다** — 그 조직의 책임자인지는 `isHeadOf`, '팀장' 같은 직책을 가졌는지는 `hasPosition` 으로 본다. 결재선의 부서장은 `path[].headId` 를 쓴다.
 - **조직장이 비었을 때** `headState` 를 본다 — `vacant`(공석)면 위 조직장으로 넘기거나 단계를 건너뛰고, `pending`(조직장은 있지만 아직 계정이 이어지지 않음)이면 건너뛰지 말고 기다린다.
 - **직급 이상**은 `gradeOrderSet` 이 true 일 때만 쓴다(false 면 회사가 직급 순서를 정하지 않았다). `order` 는 작을수록 높다.
 - **남는 기록에는 그 순간의 값을 복사해 둔다** — 결재·승인에는 그때의 이름·부서·직책을 함께 저장한다. 이 API 는 지금 값만 준다.
@@ -107,7 +150,7 @@ const res = await fetch(`${access.portalOrigin}/api/org/users/${encodeURICompone
 - **연락처·인사 정보는 스코프를 따로 받는다** — 휴대폰·사무실 전화·근무지(`contact`)는 `portal.Org.Contact.Read`(연락처 조회), 사번·입사일·고용 형태(`hr`)는 `portal.Org.Hr.Read`(인사 정보 조회). '조직 조회'와 **함께** 신청하고, 화면에 정말 쓸 때만 신청한다(관리자가 하나씩 승인한다).
   칸이 **없으면** 앱에 권한이 없는 것이고, 값이 `null` 이면 회사가 적지 않은 것이다 — 둘을 나눠 보여 준다. 인사 정보는 pable studio 에서도 관리자와 조직 편집자만 보는 값이라 앱에서도 볼 사람을 좁힌다.
 - **멤버 그룹**(`groups`)은 조직도에 없는 인원 묶음(위원회·TF)이다. "이 TF 사람만"은 그룹 **id** 로 판정한다. 그룹은 회사 관리자가 pable studio 에서 만든다.
-- **저장해 둔 id 가 사라졌으면** 지우지 말고 까닭을 찾는다 — 조직 id 는 `closedUnits` 에서 찾아 `mergedInto`(이어받은 조직)로 바꾸고, null 이면 앱 관리자가 새 담당 조직을 고르게 한다. 직책·직급·담당 업무 id 도 `closedTitles` 에서 똑같이 잇는다(이름만 바뀐 것은 id 가 그대로라 할 일이 없다). 사람 id 가 `leftPeople` 에 있으면 퇴사한 사람이다 — 진행 중인 결재·담당을 넘긴다(지난 기록은 그대로 둔다).
+- **저장해 둔 id 가 사라졌으면** 지우지 말고 까닭을 찾는다 — 조직 id 는 `closedUnits` 에서 찾아 `mergedInto`(이어받은 조직)로 바꾸고, null 이면 앱 관리자가 새 담당 조직을 고르게 한다. 직책·직급·담당 업무 id 도 `closedTitles` 에서 똑같이 잇는다(이름만 바뀐 것은 id 가 그대로라 할 일이 없다). 저장해 둔 사람이 `leftPeople` 에 있으면 퇴사한 사람이다(고유키로 찾고, 임시 값만 있으면 `id` 로) — 진행 중인 결재·담당을 넘긴다(지난 기록은 그대로 둔다).
 
 ```ts
 // lib/studio-org.ts — 서버 전용. 로그인한 사람의 소속과 권한 판정(부서·직책 표를 앱에 만들지 않는다)
@@ -120,7 +163,8 @@ export type OrgStep = { unitId: string; name: string; headId: string | null; hea
 export type OrgMe = {
   gradeOrderSet: boolean
   person: {
-    id: string; displayName: string; email: string | null; grade: (Named & { order: number }) | null; managerId: string | null
+    id: string; sub: string | null // sub 는 고유키 — session.portal_sub 와 같은 값
+    displayName: string; email: string | null; grade: (Named & { order: number }) | null; managerId: string | null
     contact?: OrgContact // '연락처 조회' 승인을 받은 앱만 칸이 있다
     hr?: OrgHr // '인사 정보 조회' 승인을 받은 앱만 칸이 있다
   }
@@ -162,8 +206,22 @@ export const inUnit = (me: OrgMe, unitId: string, withChildren = false) =>
 /** 이 조직의 조직장인가 */
 export const isHeadOf = (me: OrgMe, unitId: string) => me.headOf.includes(unitId)
 
-/** 이 담당 업무를 맡았나 — 같은 팀·같은 직급이어도 여기서 갈린다 */
-export const hasDuty = (me: OrgMe, dutyId: string) => me.memberships.some((m) => m.duties.some((d) => d.id === dutyId))
+/** 볼 소속을 좁힌다 — withChildren 이면 하위 조직까지 */
+export type Within = { unitId: string; withChildren?: boolean }
+const isWithin = (m: OrgMe['memberships'][number], w?: Within) =>
+  !w || (w.withChildren ? m.path.some((p) => p.unitId === w.unitId) : m.unitId === w.unitId)
+
+/** 이 직책인가 — within 을 주면 그 조직에서 맡은 직책만(겸직은 소속마다 직책이 다르다). null 비교를 ?. 로 줄이지 마라 — 저장된 id 가 비면 직책 없는 사람이 모두 통과한다 */
+export const hasPosition = (me: OrgMe, positionId: string, within?: Within) =>
+  me.memberships.some((m) => m.position !== null && m.position.id === positionId && isWithin(m, within))
+
+/** 이 담당 업무를 맡았나 — 같은 팀·같은 직급이어도 여기서 갈린다. within 은 hasPosition 과 같다 */
+export const hasDuty = (me: OrgMe, dutyId: string, within?: Within) =>
+  me.memberships.some((m) => m.duties.some((d) => d.id === dutyId) && isWithin(m, within))
+
+/** 직급이 이 중 하나인가 — '○○ 이상'은 gradeAtLeast */
+export const hasGrade = (me: OrgMe, gradeIds: readonly string[]) =>
+  me.person.grade !== null && gradeIds.includes(me.person.grade.id)
 
 /** 이 멤버 그룹(위원회·TF) 사람인가 */
 export const inGroup = (me: OrgMe, groupId: string) => (me.groups ?? []).some((g) => g.id === groupId)
@@ -182,7 +240,8 @@ interface OrgDirectory {
   titles: { id: string; kind: 'grade' | 'position' | 'duty'; name: string; order: number }[]  // 직급·직책·담당 업무 목록 · 작을수록 높다
   units: { id: string; name: string; parentId: string | null; headId: string | null; headState: 'assigned' | 'vacant' | 'pending'; sortOrder: number }[]  // 열린 조직만 · 상위가 먼저
   people: {
-    id: string                       // 사람 id — 결재자처럼 저장할 때 이 값(로그인한 사람은 /api/org/me 의 person.id)
+    id: string                       // 이 응답 안에서 사람을 가리키는 값(headId·managerId·memberIds) — 저장은 sub 로
+    sub: string | null               // 고유키 — 결재자처럼 저장할 때 이 값(그 사람의 session.portal_sub). 로그인한 적이 없으면 null
     displayName: string
     email: string | null
     primaryUnitId: string | null     // 주소속 — null 이면 아직 배치되지 않음
@@ -198,7 +257,7 @@ interface OrgDirectory {
   groups?: { id: string; name: string; memberIds: string[] }[]    // 멤버 그룹(위원회·TF)
   closedUnits?: { id: string; name: string; closedAt: string | null; mergedInto: string | null }[]  // 삭제하거나 합친 조직 — mergedInto 가 이어받은 조직
   closedTitles?: { id: string; kind: 'grade' | 'position' | 'duty'; name: string; closedAt: string | null; mergedInto: string | null }[]  // 지우거나 합친 직책·직급·담당 업무
-  leftPeople?: { id: string; displayName: string; leftAt: string | null }[]                          // 최근 1년 안에 퇴사한 사람
+  leftPeople?: { id: string; sub: string | null; displayName: string; leftAt: string | null }[]      // 최근 1년 안에 퇴사한 사람
 }
 ```
 
@@ -258,7 +317,7 @@ export async function POST(req: Request) {
 - 신호를 받은 자리에서 조직을 읽지 않는다(로그인한 사람이 없다). 표시만 하고, 다음에 로그인한 사람의 요청에서 `/api/org/directory` 로 다시 읽는다.
 - 신호는 놓칠 수 있다 — 하루 한 번은 `If-None-Match` 로 직접 확인한다.
 
-`/api/org/chart` 응답은 `people[]`(`id`·`displayName`·`mail`·`jobTitle`·`department`·`managerId`) · `units[]`(`key`·`name`·`headId`·`parentKey`·`memberIds`·`childKeys`·`concurrent`(겸직 팀 — 점선 권장)·`size`·`depth`) · `rootKeys` · `unlinkedIds` · `complete`(false 면 일부가 빠졌을 수 있다) 다. 사진은 없다 — 아바타는 아래 "아바타".
+`/api/org/chart` 응답은 `people[]`(`id`·`sub`·`displayName`·`mail`·`jobTitle`·`department`·`managerId`) · `units[]`(`key`·`name`·`headId`·`parentKey`·`memberIds`·`childKeys`·`concurrent`(겸직 팀 — 점선 권장)·`size`·`depth`) · `rootKeys` · `unlinkedIds` · `complete`(false 면 일부가 빠졌을 수 있다) 다. 사진은 없다 — 아바타는 아래 "아바타".
 
 ### GET /api/graph/places — 회의실 목록
 
@@ -490,12 +549,15 @@ PDF·엑셀·문서 같은 일반 첨부는 **로그인한 사람이 보내는 �
 import { getAccessToken } from '@/lib/portal-token'
 
 export type NoticeStatus = 'delivered' | 'duplicate' | 'not_delivered' | 'daily_cap' | 'unavailable'
+// 보낸 값 그대로 돌아온다 — 고유키로 보냈으면 sub, 이메일로 보냈으면 email(소문자)
+export type NoticeDelivery = { sub?: string; email?: string; status: NoticeStatus }
 export type NoticeResult =
-  | { ok: true; delivered: number; results: { email: string; status: NoticeStatus }[] }
+  | { ok: true; delivered: number; results: NoticeDelivery[] }
   // http = pable studio 가 거절(status·code 로 가른다) · 나머지는 getAccessToken() 의 까닭(dev_bypass 면 보내지 않은 것)
   | { ok: false; reason: 'login_required' | 'unavailable' | 'dev_bypass' | 'http'; status?: number; code?: string }
 
 /**
+ * to 는 받는 사람의 고유키(그 사람의 portal_sub · 목록의 sub). 고유키를 모르면 이메일도 된다 — 섞어 보내도 된다.
  * title 앞에는 pable studio 가 앱 이름을 붙인다("{앱 이름} · {title}") — title 에 앱 이름을 또 넣지 않는다.
  * dedupeKey 는 알릴 사건마다 하나(레코드 + 사건 종류 + 차수) — 재시도할 때만 같은 값을 다시 쓴다.
  */
@@ -512,21 +574,22 @@ export async function sendStudioNotice(to: string[], title: string, dedupeKey: s
     const code = ((await res.json().catch(() => null)) as { code?: string } | null)?.code
     return { ok: false, reason: 'http', status: res.status, code } // 400 = 호출 오류 · 401·403 = 권한 · 503 = 잠시 뒤 다시
   }
-  const data = (await res.json()) as { delivered: number; results: { email: string; status: NoticeStatus }[] }
+  const data = (await res.json()) as { delivered: number; results: NoticeDelivery[] }
   return { ok: true, delivered: data.delivered, results: data.results }
 }
 ```
 
-- body: `to`✱(받는 사람 이메일 1~50개) · `title`✱(한 줄 100자 — Teams 에는 앱 이름 포함 앞 80자) · `dedupeKey`(`[A-Za-z0-9._:-]` 1~64자). **링크·본문은 받지 않는다**(`link`·`body` 를 보내도 버린다) — 누르면 언제나 앱 첫 화면이니, 받은 사람이 할 일을 첫 화면에서 보여 준다.
+- body: `to`✱(받는 사람 1~50명 — **고유키 `sub`**, 모르면 이메일) · `title`✱(한 줄 100자 — Teams 에는 앱 이름 포함 앞 80자) · `dedupeKey`(`[A-Za-z0-9._:-]` 1~64자). **링크·본문은 받지 않는다**(`link`·`body` 를 보내도 버린다) — 누르면 언제나 앱 첫 화면이니, 받은 사람이 할 일을 첫 화면에서 보여 준다.
 - `dedupeKey` — 같은 키로 다시 보내면 이미 받은 사람에게 두 번 쌓이지 않는다. pable studio 는 이 키를 **앱마다·받는 사람마다 90일 동안** 기억한다. 그래서 **알릴 사건마다 다른 키**를 만든다 — 레코드 id 만 쓰면(`approval-123`) 같은 건의 다음 알림(반려·재요청)이 `duplicate` 로 조용히 빠진다. 예: `approval-123-requested-2`(레코드 + 사건 종류 + 차수). 재시도할 때는 같은 키를 그대로 쓴다. 빼면 요청마다 새 키라 재시도하면 두 번 간다(그래서 레시피는 필수로 받는다).
 - 받는 사람 = 토큰 회사 구성원 중 **pable studio 에 로그인한 적이 있고 이 앱을 쓸 수 있는 사람**(pable studio 로그인과 같은 판정 — 개발 중인 앱이면 같은 회사 구성원, 출품 전 공모전 앱이면 등록자와 회사 관리자만). 보낸 사람 자신도 받을 수 있다.
-- 응답 200 `{ ok: true, delivered, results: [{ email, status }] }` — 사람마다 `status` 로 처리한다. `results[].email` 은 pable studio 가 **소문자로 바꾸고 중복을 뺀** 주소다 — 보낸 주소와 맞춰 볼 때는 소문자로 비교한다.
+- **받는 사람은 고유키로** — 앱에 저장한 담당자·결재자의 `sub` 를 그대로 넣는다(위 "사람을 저장할 때"). 이메일로 보내면 그 주소를 지금 쓰는 사람에게 간다. `sub` 가 없는 사람은 pable studio 에 로그인한 적이 없어 알림을 받을 수 없다 — 꼭 알려야 하면 메일로 보낸다.
+- 응답 200 `{ ok: true, delivered, results: [{ sub, status } 또는 { email, status }] }` — 사람마다 `status` 로 처리한다. **보낸 값 그대로** 돌아온다(중복은 뺀다): 고유키는 보낸 글자 그대로 맞춰 보고, 이메일은 pable studio 가 소문자로 바꾸므로 소문자로 비교한다. 고유키의 이메일은 알려 주지 않는다.
 
 | `status` | 뜻 | 앱이 할 일 |
 |---|---|---|
 | `delivered` | 알림함에 남겼다 | — |
 | `duplicate` | 같은 `dedupeKey` 로 이미 받았다 | — (새 사건인데 이것이 나오면 키가 사건마다 다르지 않은 것이다) |
-| `not_delivered` | 남기지 못했다(회사 구성원이 아님·pable studio 에 로그인한 적 없음·이 앱을 쓸 수 없음 — 까닭은 알려 주지 않는다) | 꼭 알려야 하면 그 사람에게 메일로. 같은 요청을 되풀이하지 않는다 |
+| `not_delivered` | 남기지 못했다(회사 구성원이 아님·pable studio 에 로그인한 적 없음·이 앱을 쓸 수 없음 — 까닭은 알려 주지 않는다) | 꼭 알려야 하면 그 사람에게 메일로(주소는 구성원 목록이나 앱의 사용자 표에서). 같은 요청을 되풀이하지 않는다 |
 | `daily_cap` | 이 앱의 24시간 500명 상한 | 나중에 다시 |
 | `unavailable` | pable studio 가 잠시 확인하지 못했다 | 같은 `dedupeKey` 로 잠시 뒤 다시 |
 
